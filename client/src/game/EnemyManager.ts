@@ -1,15 +1,17 @@
 import * as THREE from 'three';
 import {
   BEACH_RADIUS,
+  ISLAND_CX,
+  ISLAND_CZ,
   ISLAND_RADIUS,
   OCEAN_SPAWN_RADIUS,
-  SUMMIT_RADIUS,
   SUMMIT_Y,
+  WATER_LEVEL,
+  type VoxelWorld,
   type WaveConfig,
   type WindState,
   cannonballInterceptRadius,
   computeCannonballVelocity,
-  islandHeightAt,
   oceanHeightAt,
 } from '@cinder/shared';
 
@@ -39,7 +41,7 @@ export interface SkeletonEntity {
   swordArm: THREE.Group;
   leftLeg: THREE.Mesh;
   rightLeg: THREE.Mesh;
-  swordMat: THREE.MeshStandardMaterial;
+  swordMat: THREE.MeshBasicMaterial;
   hp: number;
   maxHp: number;
   isCaptain: boolean;
@@ -75,11 +77,11 @@ function makeHealthBar(width: number, yOffset: number): { group: THREE.Group; fi
   const group = new THREE.Group();
   group.position.y = yOffset;
   const bg = new THREE.Mesh(
-    new THREE.PlaneGeometry(width, 0.22),
+    new THREE.PlaneGeometry(width, 0.24),
     new THREE.MeshBasicMaterial({ color: 0x111827, side: THREE.DoubleSide }),
   );
   const fill = new THREE.Mesh(
-    new THREE.PlaneGeometry(width - 0.06, 0.14),
+    new THREE.PlaneGeometry(width - 0.08, 0.14),
     new THREE.MeshBasicMaterial({ color: 0x22c55e, side: THREE.DoubleSide }),
   );
   fill.position.z = 0.01;
@@ -89,52 +91,50 @@ function makeHealthBar(width: number, yOffset: number): { group: THREE.Group; fi
 
 function buildBoatMesh(): { group: THREE.Group; hpFill: THREE.Mesh } {
   const group = new THREE.Group();
-  const hullMat = new THREE.MeshStandardMaterial({ color: 0x4b2e1a, roughness: 0.88, flatShading: true });
-  const trimMat = new THREE.MeshStandardMaterial({ color: 0x2a1a10, roughness: 0.9 });
+  const hullMat = new THREE.MeshBasicMaterial({ color: 0x5c361d });
+  const trimMat = new THREE.MeshBasicMaterial({ color: 0x361f10 });
 
-  const hull = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.3, 6.8), hullMat);
-  hull.position.y = 0.5;
+  // Blocky Minecraft-style pirate galleon hull
+  const hull = new THREE.Mesh(new THREE.BoxGeometry(3.8, 1.4, 7.2), hullMat);
+  hull.position.y = 0.6;
   group.add(hull);
 
-  const bow = new THREE.Mesh(new THREE.ConeGeometry(2.3, 3.0, 4), hullMat);
-  bow.rotation.x = Math.PI * 0.5;
-  bow.rotation.z = Math.PI * 0.25;
-  bow.scale.set(1.0, 1.0, 0.6);
-  bow.position.set(0, 0.6, 4.4);
+  const bow = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.2, 2.2), hullMat);
+  bow.position.set(0, 0.85, 4.4);
   group.add(bow);
 
-  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 6.6, 6), trimMat);
-  mast.position.set(0, 3.8, 0);
+  const stern = new THREE.Mesh(new THREE.BoxGeometry(3.8, 2.2, 2.2), trimMat);
+  stern.position.set(0, 1.5, -2.8);
+  group.add(stern);
+
+  const mast = new THREE.Mesh(new THREE.BoxGeometry(0.36, 7.2, 0.36), trimMat);
+  mast.position.set(0, 4.2, 0.2);
   group.add(mast);
 
   const sail = new THREE.Mesh(
-    new THREE.BoxGeometry(4.2, 3.4, 0.14),
-    new THREE.MeshStandardMaterial({ color: 0xe5dcc5, roughness: 0.95 }),
+    new THREE.BoxGeometry(4.6, 3.6, 0.2),
+    new THREE.MeshBasicMaterial({ color: 0xeee6d0 }),
   );
-  sail.position.set(0, 4.3, 0.35);
+  sail.position.set(0, 4.6, 0.5);
   group.add(sail);
 
-  // Dark pirate skull badge on sail
   const badge = new THREE.Mesh(
-    new THREE.CircleGeometry(0.75, 10),
-    new THREE.MeshBasicMaterial({ color: 0x1c1917, side: THREE.DoubleSide }),
+    new THREE.BoxGeometry(1.3, 1.3, 0.24),
+    new THREE.MeshBasicMaterial({ color: 0x1c1917 }),
   );
-  badge.position.set(0, 4.3, 0.45);
+  badge.position.set(0, 4.6, 0.52);
   group.add(badge);
 
-  // Cannon barrel pointing forward
   const cannon = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.2, 0.28, 1.6, 8),
-    new THREE.MeshStandardMaterial({ color: 0x1f2937, metalness: 0.7, roughness: 0.4 }),
+    new THREE.BoxGeometry(0.55, 0.55, 1.9),
+    new THREE.MeshBasicMaterial({ color: 0x262626 }),
   );
-  cannon.rotation.x = Math.PI * 0.42;
-  cannon.position.set(0, 1.5, 2.7);
+  cannon.position.set(0, 1.75, 3.2);
   group.add(cannon);
 
-  const hpBar = makeHealthBar(3.6, 8.2);
+  const hpBar = makeHealthBar(4.2, 8.8);
   hpBar.group.name = 'HPBar';
   group.add(hpBar.group);
-
   return { group, hpFill: hpBar.fill };
 }
 
@@ -144,95 +144,70 @@ function buildSkeletonMesh(isCaptain: boolean): {
   swordArm: THREE.Group;
   leftLeg: THREE.Mesh;
   rightLeg: THREE.Mesh;
-  swordMat: THREE.MeshStandardMaterial;
+  swordMat: THREE.MeshBasicMaterial;
 } {
   const group = new THREE.Group();
   const s = isCaptain ? 1.35 : 1.0;
   group.scale.set(s, s, s);
 
-  const boneMat = new THREE.MeshStandardMaterial({ color: 0xe7dfd1, roughness: 0.7 });
-  const coatMat = new THREE.MeshStandardMaterial({
-    color: isCaptain ? 0x991b1b : 0x1e3a5f,
-    roughness: 0.85,
-  });
-  const hatMat = new THREE.MeshStandardMaterial({ color: 0x1c1917, roughness: 0.9 });
+  const boneMat = new THREE.MeshBasicMaterial({ color: 0xe7dfd1 });
+  const coatMat = new THREE.MeshBasicMaterial({ color: isCaptain ? 0x991b1b : 0x1e3a5f });
+  const hatMat = new THREE.MeshBasicMaterial({ color: 0x1c1917 });
 
-  const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.18, 0.24), coatMat);
+  const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.2, 0.26), coatMat);
   pelvis.position.y = 0.85;
-  group.add(pelvis);
-
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.62, 0.3), coatMat);
-  torso.position.y = 1.25;
-  group.add(torso);
-
-  const skull = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.38, 0.36), boneMat);
-  skull.position.y = 1.76;
-  group.add(skull);
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.64, 0.32), coatMat);
+  torso.position.y = 1.26;
+  const skull = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.42, 0.42), boneMat);
+  skull.position.y = 1.8;
+  group.add(pelvis, torso, skull);
 
   const eyeMat = new THREE.MeshBasicMaterial({ color: isCaptain ? 0xff4500 : 0x111111 });
-  const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.05), eyeMat);
-  eyeL.position.set(-0.09, 1.79, 0.18);
+  const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.09, 0.06), eyeMat);
+  eyeL.position.set(-0.1, 1.83, 0.21);
   const eyeR = eyeL.clone();
-  eyeR.position.x = 0.09;
+  eyeR.position.x = 0.1;
   group.add(eyeL, eyeR);
 
   if (isCaptain) {
-    // Pirate bicorne hat with gold trim
-    const hat = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.22, 0.34), hatMat);
-    hat.position.set(0, 2.04, 0);
-    group.add(hat);
-    const plume = new THREE.Mesh(
-      new THREE.ConeGeometry(0.09, 0.35, 5),
-      new THREE.MeshBasicMaterial({ color: 0xfacc15 }),
-    );
-    plume.position.set(0.28, 2.18, 0);
-    plume.rotation.z = -0.35;
-    group.add(plume);
+    const hat = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.24, 0.38), hatMat);
+    hat.position.set(0, 2.12, 0);
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.06, 0.42), new THREE.MeshBasicMaterial({ color: 0xfacc15 }));
+    trim.position.set(0, 2.02, 0);
+    group.add(hat, trim);
   } else {
-    // Red bandana
-    const band = new THREE.Mesh(
-      new THREE.BoxGeometry(0.41, 0.12, 0.39),
-      new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.8 }),
-    );
-    band.position.y = 1.94;
+    const band = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.12, 0.45), new THREE.MeshBasicMaterial({ color: 0xb91c1c }));
+    band.position.y = 1.98;
     group.add(band);
   }
 
-  const legGeo = new THREE.CylinderGeometry(0.07, 0.06, 0.8, 6);
+  const legGeo = new THREE.BoxGeometry(0.14, 0.82, 0.14);
   const leftLeg = new THREE.Mesh(legGeo, boneMat);
-  leftLeg.position.set(-0.14, 0.42, 0);
+  leftLeg.position.set(-0.15, 0.42, 0);
   const rightLeg = new THREE.Mesh(legGeo, boneMat);
-  rightLeg.position.set(0.14, 0.42, 0);
+  rightLeg.position.set(0.15, 0.42, 0);
   group.add(leftLeg, rightLeg);
 
-  // Off-hand arm
-  const leftArm = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.05, 0.62, 6), boneMat);
-  leftArm.position.set(-0.34, 1.25, 0.1);
+  const leftArm = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.62, 0.13), boneMat);
+  leftArm.position.set(-0.36, 1.25, 0.1);
   leftArm.rotation.x = -0.35;
   group.add(leftArm);
 
-  // Sword arm pivot
   const swordArm = new THREE.Group();
-  swordArm.position.set(0.34, 1.45, 0);
-  const armBone = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.05, 0.56, 6), boneMat);
+  swordArm.position.set(0.36, 1.45, 0);
+  const armBone = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.56, 0.13), boneMat);
   armBone.position.set(0, -0.22, 0.18);
   armBone.rotation.x = -0.8;
   swordArm.add(armBone);
 
-  const swordMat = new THREE.MeshStandardMaterial({
-    color: 0xd1d5db,
-    metalness: 0.8,
-    roughness: 0.25,
-    emissive: 0x000000,
-    emissiveIntensity: 0,
-  });
-  const blade = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.92, 0.12), swordMat);
-  blade.position.set(0, -0.05, 0.65);
+  const swordMat = new THREE.MeshBasicMaterial({ color: 0xd1d5db });
+  const blade = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.94, 0.14), swordMat);
+  blade.position.set(0, -0.05, 0.66);
   blade.rotation.x = 0.55;
   swordArm.add(blade);
   group.add(swordArm);
 
-  const hpBar = makeHealthBar(isCaptain ? 1.55 : 1.15, 2.45);
+  const hpBar = makeHealthBar(isCaptain ? 1.65 : 1.2, 2.55);
   hpBar.group.name = 'HPBar';
   group.add(hpBar.group);
 
@@ -245,14 +220,8 @@ export class EnemyManager {
   readonly skeletons: SkeletonEntity[] = [];
   readonly cannonballs: CannonballEntity[] = [];
   private nextId = 1;
-  private readonly cannonGeo = new THREE.SphereGeometry(0.42, 10, 8);
-  private readonly cannonMat = new THREE.MeshStandardMaterial({
-    color: 0x18181b,
-    metalness: 0.5,
-    roughness: 0.5,
-    emissive: 0x3b0f05,
-    emissiveIntensity: 0.35,
-  });
+  private readonly cannonGeo = new THREE.BoxGeometry(0.75, 0.75, 0.75);
+  private readonly cannonMat = new THREE.MeshBasicMaterial({ color: 0x1c1917 });
   private activeWaveConfig: WaveConfig | null = null;
 
   constructor(private readonly callbacks: EnemyCallbacks) {
@@ -261,11 +230,10 @@ export class EnemyManager {
 
   spawnWave(config: WaveConfig, rng: () => number): void {
     this.activeWaveConfig = config;
-    const baseAngle = rng() * Math.PI * 2;
+    const baseAngle = -Math.PI * 0.5 + (rng() - 0.5) * 0.3;
     for (let i = 0; i < config.boats; i++) {
-      const spread = ((i / config.boats) * Math.PI * 2) + (rng() - 0.5) * 0.35;
-      const angle = baseAngle + spread;
-      this.spawnBoat(angle, config);
+      const spread = (i / config.boats) * Math.PI * 2 + (rng() - 0.5) * 0.32;
+      this.spawnBoat(baseAngle + spread, config);
     }
   }
 
@@ -289,13 +257,23 @@ export class EnemyManager {
       cannonSpread: config.cannonSpreadMeters,
       dead: false,
     };
-    group.position.set(Math.cos(angle) * boat.radius, 0, Math.sin(angle) * boat.radius);
+    group.position.set(
+      ISLAND_CX + Math.cos(angle) * boat.radius,
+      WATER_LEVEL,
+      ISLAND_CZ + Math.sin(angle) * boat.radius,
+    );
     this.group.add(group);
     this.boats.push(boat);
     return boat;
   }
 
-  spawnSkeleton(angle: number, radius: number, isCaptain: boolean, config: WaveConfig): SkeletonEntity {
+  spawnSkeleton(
+    angle: number,
+    radius: number,
+    isCaptain: boolean,
+    config: WaveConfig,
+    world: VoxelWorld,
+  ): SkeletonEntity {
     const built = buildSkeletonMesh(isCaptain);
     const maxHp = isCaptain ? config.captainHp : config.skeletonHp;
     const skel: SkeletonEntity = {
@@ -318,9 +296,10 @@ export class EnemyManager {
       walkPhase: Math.random() * Math.PI * 2,
       dead: false,
     };
-    const x = Math.cos(angle) * radius;
-    const z = Math.sin(angle) * radius;
-    skel.mesh.position.set(x, islandHeightAt(x, z), z);
+    const x = ISLAND_CX + Math.cos(angle) * radius;
+    const z = ISLAND_CZ + Math.sin(angle) * radius;
+    const y = Math.max(WATER_LEVEL, world.heightAt(Math.floor(x), Math.floor(z)) + 1);
+    skel.mesh.position.set(x, y, z);
     this.group.add(skel.mesh);
     this.skeletons.push(skel);
     return skel;
@@ -329,7 +308,7 @@ export class EnemyManager {
   private updateHealthBar(fill: THREE.Mesh, hp: number, maxHp: number): void {
     const ratio = Math.max(0, Math.min(1, hp / maxHp));
     fill.scale.x = Math.max(0.001, ratio);
-    fill.position.x = -(1 - ratio) * 0.5 * ((fill.geometry as THREE.PlaneGeometry).parameters.width);
+    fill.position.x = -(1 - ratio) * 0.5 * (fill.geometry as THREE.PlaneGeometry).parameters.width;
     const mat = fill.material as THREE.MeshBasicMaterial;
     if (ratio > 0.55) mat.color.setHex(0x22c55e);
     else if (ratio > 0.25) mat.color.setHex(0xf59e0b);
@@ -354,8 +333,7 @@ export class EnemyManager {
     if (stagger && skel.hp > 0) {
       skel.state = 'staggered';
       skel.stateTimer = 0.85;
-      skel.swordMat.emissive.setHex(0x000000);
-      skel.swordMat.emissiveIntensity = 0;
+      skel.swordMat.color.setHex(0xd1d5db);
     }
     if (skel.hp <= 0) {
       skel.dead = true;
@@ -366,12 +344,8 @@ export class EnemyManager {
 
   remainingCount(): number {
     let total = 0;
-    for (const b of this.boats) {
-      if (!b.dead) total += 1 + b.skeletonsRemaining;
-    }
-    for (const s of this.skeletons) {
-      if (!s.dead) total += 1;
-    }
+    for (const b of this.boats) if (!b.dead) total += 1 + b.skeletonsRemaining;
+    for (const s of this.skeletons) if (!s.dead) total += 1;
     return total;
   }
 
@@ -380,11 +354,11 @@ export class EnemyManager {
     const to = new THREE.Vector3();
     for (const b of this.boats) {
       if (b.dead) continue;
-      to.copy(b.mesh.position).add(new THREE.Vector3(0, 2, 0)).sub(origin);
+      to.copy(b.mesh.position).add(new THREE.Vector3(0, 2.5, 0)).sub(origin);
       const d = to.length();
       if (d < 1) continue;
       to.multiplyScalar(1 / d);
-      if (to.dot(dir) > 0.94 && (best === null || d < best)) best = d;
+      if (to.dot(dir) > 0.92 && (best === null || d < best)) best = d;
     }
     for (const s of this.skeletons) {
       if (s.dead) continue;
@@ -392,7 +366,7 @@ export class EnemyManager {
       const d = to.length();
       if (d < 1) continue;
       to.multiplyScalar(1 / d);
-      if (to.dot(dir) > 0.96 && (best === null || d < best)) best = d;
+      if (to.dot(dir) > 0.95 && (best === null || d < best)) best = d;
     }
     return best;
   }
@@ -401,13 +375,13 @@ export class EnemyManager {
     dt: number,
     timeSec: number,
     wind: WindState,
+    world: VoxelWorld,
     camera: THREE.Camera,
     playerWorldPos: THREE.Vector3,
     rng: () => number,
   ): void {
     const camPos = camera.position;
 
-    // Boats
     for (let i = this.boats.length - 1; i >= 0; i--) {
       const b = this.boats[i];
       if (b.dead) {
@@ -431,33 +405,32 @@ export class EnemyManager {
           b.disembarkTimer = this.activeWaveConfig.disembarkIntervalSec;
           this.spawnSkeleton(
             b.angle + (rng() - 0.5) * 0.14,
-            BEACH_RADIUS + 1.5,
+            BEACH_RADIUS,
             isCaptain,
             this.activeWaveConfig,
+            world,
           );
         }
       }
 
-      const x = Math.cos(b.angle) * b.radius;
-      const z = Math.sin(b.angle) * b.radius;
+      const x = ISLAND_CX + Math.cos(b.angle) * b.radius;
+      const z = ISLAND_CZ + Math.sin(b.angle) * b.radius;
       const wy = oceanHeightAt(x, z, timeSec, wind);
       const wyAhead = oceanHeightAt(
-        Math.cos(b.angle) * (b.radius - 2.5),
-        Math.sin(b.angle) * (b.radius - 2.5),
+        ISLAND_CX + Math.cos(b.angle) * (b.radius - 2.5),
+        ISLAND_CZ + Math.sin(b.angle) * (b.radius - 2.5),
         timeSec,
         wind,
       );
       b.mesh.position.set(x, wy - 0.15, z);
-      b.mesh.lookAt(0, wy, 0);
+      b.mesh.lookAt(ISLAND_CX, wy, ISLAND_CZ);
       b.mesh.rotateX((wy - wyAhead) * 0.08);
       b.mesh.rotateZ(Math.sin(timeSec * 2.1 + b.id) * 0.04 * (1 + wind.speed * 0.1));
 
-      // Billboard HP bar
       const hpObj = b.mesh.getObjectByName('HPBar');
       if (hpObj) hpObj.lookAt(camPos);
 
-      // Cannon fire while approaching or landed
-      if (b.radius < 155 && b.radius > ISLAND_RADIUS - 2) {
+      if (b.radius < 128 && b.radius > ISLAND_RADIUS - 2) {
         b.cannonTimer -= dt;
         if (b.cannonTimer <= 0) {
           b.cannonTimer = b.cannonCooldown * (0.75 + rng() * 0.5);
@@ -486,7 +459,6 @@ export class EnemyManager {
       }
     }
 
-    // Skeletons
     for (let i = this.skeletons.length - 1; i >= 0; i--) {
       const s = this.skeletons[i];
       if (s.dead) {
@@ -497,17 +469,15 @@ export class EnemyManager {
       if (s.state === 'staggered') {
         s.stateTimer -= dt;
         s.swordArm.rotation.x = -0.6;
-        if (s.stateTimer <= 0) {
-          s.state = s.radius <= SUMMIT_RADIUS - 2.2 ? 'engaging' : 'climbing';
-        }
+        if (s.stateTimer <= 0) s.state = s.radius <= 2.6 ? 'engaging' : 'climbing';
       } else if (s.state === 'climbing') {
         s.radius -= s.speed * dt;
         s.walkPhase += dt * (5.5 + s.speed * 1.4);
         s.leftLeg.rotation.x = Math.sin(s.walkPhase) * 0.55;
         s.rightLeg.rotation.x = -Math.sin(s.walkPhase) * 0.55;
         s.swordArm.rotation.x = Math.sin(s.walkPhase) * 0.2;
-        if (s.radius <= 2.3) {
-          s.radius = 2.3;
+        if (s.radius <= 2.2) {
+          s.radius = 2.2;
           s.state = 'engaging';
           s.stateTimer = 0.4;
         }
@@ -518,16 +488,13 @@ export class EnemyManager {
         if (s.stateTimer <= 0) {
           s.state = 'windup';
           s.stateTimer = 0.65;
-          s.swordMat.emissive.setHex(0xef4444);
-          s.swordMat.emissiveIntensity = 1.4;
+          s.swordMat.color.setHex(0xef4444); // Bright red parry cue
         }
       } else if (s.state === 'windup') {
-        // Raise sword overhead with bright red parry cue
         s.swordArm.rotation.x = -1.65;
         s.stateTimer -= dt;
         if (s.stateTimer <= 0) {
-          s.swordMat.emissive.setHex(0x000000);
-          s.swordMat.emissiveIntensity = 0;
+          s.swordMat.color.setHex(0xd1d5db);
           s.swordArm.rotation.x = 0.35;
           this.callbacks.onSkeletonStrike(s);
           s.state = 'cooldown';
@@ -542,17 +509,16 @@ export class EnemyManager {
         }
       }
 
-      const x = Math.cos(s.angle) * s.radius;
-      const z = Math.sin(s.angle) * s.radius;
-      const y = islandHeightAt(x, z);
+      const x = ISLAND_CX + Math.cos(s.angle) * s.radius;
+      const z = ISLAND_CZ + Math.sin(s.angle) * s.radius;
+      const y = s.radius <= 3.0 ? SUMMIT_Y + 1 : Math.max(WATER_LEVEL, world.heightAt(Math.floor(x), Math.floor(z)) + 1);
       s.mesh.position.set(x, y, z);
-      s.mesh.lookAt(0, y, 0);
+      s.mesh.lookAt(ISLAND_CX, y, ISLAND_CZ);
 
       const hpObj = s.mesh.getObjectByName('HPBar');
       if (hpObj) hpObj.lookAt(camPos);
     }
 
-    // Cannonballs
     for (let i = this.cannonballs.length - 1; i >= 0; i--) {
       const c = this.cannonballs[i];
       if (c.dead) {
@@ -565,15 +531,14 @@ export class EnemyManager {
       c.pos.addScaledVector(c.vel, dt);
       c.mesh.position.copy(c.pos);
 
-      const distToPlayer = c.pos.distanceTo(playerWorldPos);
-      if (distToPlayer < 2.1) {
+      if (c.pos.distanceTo(playerWorldPos) < 2.2) {
         c.dead = true;
         this.callbacks.onCannonHitPlayer(14, c.pos.clone());
         this.callbacks.onCannonExplode(c.pos.clone(), false);
         continue;
       }
 
-      const groundY = islandHeightAt(c.pos.x, c.pos.z);
+      const groundY = world.heightAt(Math.floor(c.pos.x), Math.floor(c.pos.z)) + 1;
       const waterY = oceanHeightAt(c.pos.x, c.pos.z, timeSec, wind);
       if (c.pos.y <= Math.max(groundY, waterY) || c.age > 12) {
         c.dead = true;
@@ -582,7 +547,7 @@ export class EnemyManager {
     }
   }
 
-  interceptCannonballAt(pos: THREE.Vector3, playerWorldPos: THREE.Vector3, arrowRadius = 0.4): boolean {
+  interceptCannonballAt(pos: THREE.Vector3, playerWorldPos: THREE.Vector3, arrowRadius = 0.45): boolean {
     for (const c of this.cannonballs) {
       if (c.dead) continue;
       const hitR = cannonballInterceptRadius(c.pos.distanceTo(playerWorldPos)) + arrowRadius;

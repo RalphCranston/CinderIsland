@@ -1,5 +1,5 @@
+import { ISLAND_CX, ISLAND_CZ, ISLAND_RADIUS, WATER_LEVEL } from './constants.js';
 import type { Vec3 } from './island.js';
-import { ISLAND_RADIUS } from './island.js';
 
 export interface WindState {
   x: number;
@@ -35,7 +35,7 @@ export function windToWaveParams(wind: WindState): WaveParams {
   const dirX = wind.speed > 0.05 ? wind.x / wind.speed : 0.8;
   const dirZ = wind.speed > 0.05 ? wind.z / wind.speed : 0.6;
   return {
-    amplitude: 0.25 + t * 2.15,
+    amplitude: 0.25 + t * 2.1,
     frequency: 0.065 + t * 0.035,
     speed: 1.15 + t * 1.65,
     dirX,
@@ -44,24 +44,25 @@ export function windToWaveParams(wind: WindState): WaveParams {
 }
 
 /**
- * Three-component directional sine wave ocean surface height.
- * Attenuated smoothly near the island shoreline so boats don't clip through sand.
- * Mirrors the vertex displacement formula in OceanMesh.ts GLSL3 shader.
+ * World-space ocean surface height centered on (ISLAND_CX, ISLAND_CZ),
+ * oscillating around WATER_LEVEL. Matches OceanMesh.ts GLSL3 shader.
  */
 export function oceanHeightAt(x: number, z: number, timeSec: number, wind: WindState): number {
   const p = windToWaveParams(wind);
-  const r = Math.hypot(x, z);
-  const shoreMask = Math.max(0.15, Math.min(1, (r - (ISLAND_RADIUS - 4)) / 22));
+  const lx = x - ISLAND_CX;
+  const lz = z - ISLAND_CZ;
+  const r = Math.hypot(lx, lz);
+  const shoreMask = Math.max(0.18, Math.min(1, (r - (ISLAND_RADIUS - 4)) / 20));
 
   const px = -p.dirZ;
   const pz = p.dirX;
 
-  const phase1 = (x * p.dirX + z * p.dirZ) * p.frequency + timeSec * p.speed;
+  const phase1 = (lx * p.dirX + lz * p.dirZ) * p.frequency + timeSec * p.speed;
   const phase2 =
-    (x * (p.dirX * 0.72 + px * 0.69) + z * (p.dirZ * 0.72 + pz * 0.69)) * (p.frequency * 1.73) -
+    (lx * (p.dirX * 0.72 + px * 0.69) + lz * (p.dirZ * 0.72 + pz * 0.69)) * (p.frequency * 1.73) -
     timeSec * (p.speed * 1.32);
   const phase3 =
-    (x * (p.dirX * 0.45 - px * 0.89) + z * (p.dirZ * 0.45 - pz * 0.89)) * (p.frequency * 2.85) +
+    (lx * (p.dirX * 0.45 - px * 0.89) + lz * (p.dirZ * 0.45 - pz * 0.89)) * (p.frequency * 2.85) +
     timeSec * (p.speed * 1.9);
 
   const h =
@@ -69,7 +70,7 @@ export function oceanHeightAt(x: number, z: number, timeSec: number, wind: WindS
     Math.sin(phase2) * 0.28 +
     Math.sin(phase3) * 0.12;
 
-  return h * p.amplitude * shoreMask;
+  return WATER_LEVEL + h * p.amplitude * shoreMask;
 }
 
 export function oceanNormalAt(x: number, z: number, timeSec: number, wind: WindState): Vec3 {

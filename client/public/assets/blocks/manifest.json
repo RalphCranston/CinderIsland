@@ -1,0 +1,26 @@
+{
+  "size": 16,
+  "tiles": [
+    "bedrock",
+    "stone",
+    "rock_orange",
+    "rock_tan",
+    "rock_red",
+    "dirt",
+    "grass_top",
+    "grass_side",
+    "sand",
+    "gravel",
+    "water",
+    "log_oak_top",
+    "log_oak_side",
+    "leaves_oak",
+    "log_spruce_top",
+    "log_spruce_side",
+    "leaves_spruce",
+    "plank",
+    "cobble",
+    "roof_tile",
+    "charred"
+  ]
+}

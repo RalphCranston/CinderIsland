@@ -1,10 +1,17 @@
 import * as THREE from 'three';
-import { ISLAND_RADIUS, type WindState, windToWaveParams } from '@cinder/shared';
+import {
+  ISLAND_CX,
+  ISLAND_CZ,
+  ISLAND_RADIUS,
+  WATER_LEVEL,
+  type WindState,
+  windToWaveParams,
+} from '@cinder/shared';
 
 /**
- * Animated GLSL3 ocean shader matching shared/src/ocean.ts wave formula.
- * Note: Three.js r172 GLSL3 omits pc_fragColor, so we declare `out vec4 outColor;`
- * and apply explicit linear->sRGB conversion.
+ * Animated Minecraft-block water ocean (GLSL3 ShaderMaterial) centered on
+ * (ISLAND_CX, WATER_LEVEL, ISLAND_CZ). Uses Bombers' Canyon's pixelated
+ * `water.png` tile with NearestFilter and wind-driven wave displacement.
  */
 export class OceanMesh {
   readonly mesh: THREE.Mesh;
@@ -16,12 +23,19 @@ export class OceanMesh {
     uDir: { value: THREE.Vector2 };
     uIslandRadius: { value: number };
     uHorizon: { value: THREE.Color };
-    uSunDir: { value: THREE.Vector3 };
+    uWaterTex: { value: THREE.Texture };
   };
 
   constructor(horizonColor: THREE.Color) {
-    const geo = new THREE.PlaneGeometry(460, 460, 110, 110);
+    const geo = new THREE.PlaneGeometry(420, 420, 110, 110);
     geo.rotateX(-Math.PI * 0.5);
+
+    const waterTex = new THREE.TextureLoader().load('./assets/blocks/water.png');
+    waterTex.magFilter = THREE.NearestFilter;
+    waterTex.minFilter = THREE.NearestMipmapLinearFilter;
+    waterTex.wrapS = THREE.RepeatWrapping;
+    waterTex.wrapT = THREE.RepeatWrapping;
+    waterTex.colorSpace = THREE.SRGBColorSpace;
 
     this.uniforms = {
       uTime: { value: 0 },
@@ -31,7 +45,7 @@ export class OceanMesh {
       uDir: { value: new THREE.Vector2(1, 0) },
       uIslandRadius: { value: ISLAND_RADIUS },
       uHorizon: { value: horizonColor.clone() },
-      uSunDir: { value: new THREE.Vector3(-0.4, 0.8, -0.45).normalize() },
+      uWaterTex: { value: waterTex },
     };
 
     const mat = new THREE.ShaderMaterial({
@@ -45,6 +59,7 @@ export class OceanMesh {
         uniform vec2 uDir;
         uniform float uIslandRadius;
 
+        out vec3 vLocalPos;
         out vec3 vWorldPos;
         out float vWaveH;
         out float vShoreDist;
@@ -52,7 +67,7 @@ export class OceanMesh {
         void main() {
           vec3 p = position;
           float r = length(p.xz);
-          float shoreMask = clamp((r - (uIslandRadius - 4.0)) / 22.0, 0.15, 1.0);
+          float shoreMask = clamp((r - (uIslandRadius - 4.0)) / 20.0, 0.18, 1.0);
 
           vec2 perp = vec2(-uDir.y, uDir.x);
           vec2 d2 = normalize(uDir * 0.72 + perp * 0.69);
@@ -63,9 +78,9 @@ export class OceanMesh {
           float ph3 = dot(p.xz, d3) * (uFreq * 2.85) + uTime * (uSpeed * 1.9);
 
           float waveSum = sin(ph1) * 0.6 + sin(ph2) * 0.28 + sin(ph3) * 0.12;
-          float h = waveSum * uAmp * shoreMask;
-          p.y += h;
+          p.y += waveSum * uAmp * shoreMask;
 
+          vLocalPos = p;
           vWorldPos = (modelMatrix * vec4(p, 1.0)).xyz;
           vWaveH = waveSum;
           vShoreDist = r - uIslandRadius;
@@ -73,10 +88,12 @@ export class OceanMesh {
         }
       `,
       fragmentShader: /* glsl */ `
+        uniform sampler2D uWaterTex;
         uniform vec3 uHorizon;
-        uniform vec3 uSunDir;
         uniform float uAmp;
+        uniform float uTime;
 
+        in vec3 vLocalPos;
         in vec3 vWorldPos;
         in float vWaveH;
         in float vShoreDist;
@@ -88,42 +105,24 @@ export class OceanMesh {
         }
 
         void main() {
-          vec3 dx = dFdx(vWorldPos);
-          vec3 dy = dFdy(vWorldPos);
-          vec3 n = normalize(cross(dx, dy));
-          if (n.y < 0.0) n = -n;
+          // Pixelated 1m Minecraft water block tiling with subtle drift
+          vec2 blockUv = vLocalPos.xz * 0.5 + vec2(uTime * 0.08, uTime * 0.05);
+          vec3 tex = texture(uWaterTex, fract(blockUv)).rgb;
 
-          vec3 viewDir = normalize(cameraPosition - vWorldPos);
-          float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);
+          vec3 deepTint = vec3(0.06, 0.24, 0.44);
+          vec3 shallowTint = vec3(0.10, 0.48, 0.56);
+          float shallow = 1.0 - smoothstep(-2.0, 24.0, vShoreDist);
+          vec3 baseCol = mix(tex * 0.9, mix(deepTint, shallowTint, shallow), 0.36);
 
-          // Deep tropical ocean palette with crisp wind crests
-          vec3 deepCol = vec3(0.01, 0.09, 0.22);
-          vec3 midCol = vec3(0.02, 0.22, 0.36);
-          vec3 shoreCol = vec3(0.05, 0.44, 0.50);
+          // Wind-scaled blocky crest foam
+          float crestMask = smoothstep(0.42, 0.88, vWaveH) * smoothstep(0.32, 1.45, uAmp);
+          float foamShore = 1.0 - smoothstep(0.0, 3.8, abs(vShoreDist));
+          float foam = clamp(crestMask * 0.65 + foamShore * 0.55, 0.0, 1.0);
+          baseCol = mix(baseCol, vec3(0.86, 0.93, 0.98), foam);
 
-          float shallow = 1.0 - smoothstep(-2.0, 28.0, vShoreDist);
-          vec3 baseCol = mix(deepCol, midCol, clamp(vWaveH * 0.5 + 0.5, 0.0, 1.0));
-          baseCol = mix(baseCol, shoreCol, shallow * 0.75);
-
-          // Wind-scaled whitecaps on wave crests
-          float crestMask = smoothstep(0.42, 0.92, vWaveH) * smoothstep(0.3, 1.4, uAmp);
-          float foamShore = 1.0 - smoothstep(0.0, 4.5, abs(vShoreDist));
-          float foam = clamp(crestMask * 0.7 + foamShore * 0.6, 0.0, 1.0);
-          baseCol = mix(baseCol, vec3(0.88, 0.94, 0.98), foam);
-
-          // Sun specular highlight
-          vec3 halfV = normalize(uSunDir + viewDir);
-          float spec = pow(max(dot(n, halfV), 0.0), 84.0);
-          vec3 col = baseCol + vec3(1.0, 0.95, 0.85) * spec * 0.9;
-
-          // Subtle sky fresnel reflection
-          vec3 seaHorizon = mix(uHorizon, vec3(0.22, 0.42, 0.62), 0.45);
-          col = mix(col, seaHorizon, fresnel * 0.32);
-
-          // Horizon fog blend (keeps ocean blue out to ~190 m)
           float dist = length(vWorldPos.xz - cameraPosition.xz);
-          float fog = smoothstep(145.0, 240.0, dist);
-          col = mix(col, uHorizon, fog * 0.65);
+          float fog = smoothstep(125.0, 215.0, dist);
+          vec3 col = mix(baseCol, uHorizon, fog * 0.72);
 
           outColor = vec4(toSrgb(col), 1.0);
         }
@@ -132,6 +131,7 @@ export class OceanMesh {
 
     this.mesh = new THREE.Mesh(geo, mat);
     this.mesh.name = 'OceanMesh';
+    this.mesh.position.set(ISLAND_CX, WATER_LEVEL, ISLAND_CZ);
   }
 
   setWind(wind: WindState): void {

@@ -4,16 +4,18 @@ import {
   type ArrowKind,
   type SinglePlayerSlotResult,
   type WindState,
+  generateCinderIslandWorld,
   getWaveConfig,
   makeWind,
 } from '@cinder/shared';
-import { buildIslandMesh } from './render/IslandMesh.js';
+import { ChunkManager } from './voxel/ChunkManager.js';
+import { createVoxelMaterials } from './render/VoxelMaterial.js';
 import { OceanMesh } from './render/OceanMesh.js';
 import { setupSky } from './render/Sky.js';
 import { WindFlag } from './render/WindFlag.js';
 import { SoundFX } from './audio/SoundFX.js';
 import { ExplosionFX } from './game/ExplosionFX.js';
-import { Spyglass } from './game/Spyglass.js';
+import { Binoculars } from './game/Binoculars.js';
 import { EnemyManager } from './game/EnemyManager.js';
 import { ProjectileManager } from './game/ProjectileManager.js';
 import { BowSystem } from './game/BowSystem.js';
@@ -21,17 +23,19 @@ import { MeleeSystem } from './game/MeleeSystem.js';
 import { SlotMachine } from './game/SlotMachine.js';
 import { SummitHud } from './ui/SummitHud.js';
 import { VrDebugPanel } from './ui/VrDebugPanel.js';
+import { VrMenuPanel } from './ui/VrMenuPanel.js';
 import { PlayerRig } from './xr/PlayerRig.js';
 
 async function main(): Promise<void> {
   const params = new URLSearchParams(window.location.search);
-  const seed = params.get('seed') ?? String(Date.now());
+  const initialSeed = params.get('seed') ?? String(Date.now());
   const debugEnabled = params.get('debug') === '1';
   const startSlot = params.get('slot') === '1';
-  const startSpyglass = params.get('spyglass') === '1';
+  const startBino = params.get('bino') === '1' || params.get('spyglass') === '1';
   const startSword = params.get('sword') === '1';
+  const startArc = params.get('arc') === '1';
 
-  let rng = alea(seed);
+  let rng = alea(initialSeed);
 
   const app = document.getElementById('app')!;
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -46,24 +50,21 @@ async function main(): Promise<void> {
   const scene = new THREE.Scene();
   const sky = await setupSky(scene);
 
-  // Lighting
-  const hemi = new THREE.HemisphereLight(0xeef6ff, 0x6e5a49, 1.45);
-  scene.add(hemi);
-  const sun = new THREE.DirectionalLight(0xfff1d6, 2.3);
-  sun.position.copy(sky.sunDir).multiplyScalar(180);
-  scene.add(sun);
+  // Voxel material (exact Bombers' Canyon DataArrayTexture + GLSL3 shader)
+  const voxelMats = await createVoxelMaterials(sky.horizonColor);
 
-  // World
-  scene.add(buildIslandMesh());
+  // Build destructible Minecraft voxel cinder cone island
+  let world = generateCinderIslandWorld(initialSeed);
+  let chunkManager = new ChunkManager(world, voxelMats.opaque, voxelMats.water, 2);
+  chunkManager.enqueueDirty();
+  scene.add(chunkManager.group);
+
+  // Animated Minecraft pixelated ocean + wind flag
   const ocean = new OceanMesh(sky.horizonColor);
   scene.add(ocean.mesh);
   const windFlag = new WindFlag();
   scene.add(windFlag.group);
 
-  // Subtle horizon fog (keeps ocean vivid and pirate boats crisp)
-  scene.fog = new THREE.Fog(sky.horizonColor, 185, 420);
-
-  // Systems
   const sound = new SoundFX();
   const fx = new ExplosionFX();
   scene.add(fx.group);
@@ -83,43 +84,49 @@ async function main(): Promise<void> {
   let specialCount = 0;
   let timeSec = 0;
 
-  const bow = new BowSystem();
+  const binoculars = new Binoculars();
+  if (startBino) binoculars.setActive(true);
+
   const melee = new MeleeSystem();
+  const vrMenu = new VrMenuPanel({
+    onToggleWeapon: () => {
+      sound.playClick();
+      toggleWeaponMode();
+    },
+    onToggleBinoculars: () => {
+      sound.playClick();
+      binoculars.toggle();
+    },
+    onTogglePracticeArc: () => {
+      sound.playClick();
+      bow.togglePracticeArc();
+    },
+    onToggleFps: () => {
+      sound.playClick();
+      const el = document.getElementById('debug');
+      if (el) el.style.display = el.style.display === 'block' ? 'none' : 'block';
+    },
+    onNewGame: () => {
+      sound.playClick();
+      restartGame();
+    },
+  });
 
   const playerRig = new PlayerRig(
     renderer,
     {
-      onFireStart: () => {
+      onToggleMenu: () => vrMenu.toggle(),
+      onToggleBinoculars: () => {
         sound.unlock();
-        if (phase === 'gameover') return;
-        bow.setDrawing(true);
+        binoculars.toggle();
       },
-      onFireRelease: () => {
-        sound.unlock();
-        if (phase === 'gameover' || !bow.isDrawing()) return;
-        const kind = activeArrow !== 'bomb' && specialCount > 0 ? activeArrow : 'bomb';
-        const speed = bow.releaseLaunchSpeed(kind);
-        const origin = playerRig.getWorldPosition();
-        const dir = playerRig.getForwardDirection();
-        origin.addScaledVector(dir, 0.85);
-        projectiles.spawnArrow(origin, dir.multiplyScalar(speed), kind, 'normal');
-
-        if (kind === 'laser') sound.playLaser();
-        else sound.playBowRelease();
-
-        if (kind !== 'bomb') {
-          specialCount = Math.max(0, specialCount - 1);
-          if (specialCount === 0) {
-            activeArrow = 'bomb';
-            specialKind = null;
-            bow.setArrowKind('bomb');
-          }
-        }
+      onToggleBinoZoom: () => {
+        const z = binoculars.toggleZoom();
+        hud.showBanner(`Binoculars ${z}×`, 1.0);
       },
       onToggleWeapon: () => {
         sound.unlock();
-        weaponMode = weaponMode === 'bow' ? 'melee' : 'bow';
-        applyWeaponMode();
+        toggleWeaponMode();
       },
       onToggleArrow: () => {
         sound.unlock();
@@ -127,69 +134,65 @@ async function main(): Promise<void> {
           activeArrow = activeArrow === 'bomb' ? specialKind : 'bomb';
           bow.setArrowKind(activeArrow);
           hud.showBanner(
-            activeArrow === 'bomb' ? 'Standard Bomb Arrows' : `${activeArrow.toUpperCase()} Arrows (${specialCount})`,
+            activeArrow === 'bomb' ? 'Standard Bomb Arrows' : `${activeArrow.toUpperCase()} (${specialCount})`,
             1.4,
           );
         }
       },
-      onToggleSpyglass: () => {
-        sound.unlock();
-        spyglass.toggle();
+      onToggleFps: () => {
+        const el = document.getElementById('debug');
+        if (el) el.style.display = el.style.display === 'block' ? 'none' : 'block';
       },
-      onCycleZoom: () => {
-        sound.unlock();
-        const z = spyglass.cycleZoom();
-        hud.showBanner(`Spyglass ${z}×`, 1.0);
-      },
-      onBlockChange: (blocking) => {
-        melee.setBlocking(blocking);
-      },
-      onSlash: () => {
-        sound.unlock();
-        if (phase === 'gameover') return;
-        if (!melee.triggerSlash()) return;
-        sound.playSwordSwing();
-        const pPos = playerRig.getWorldPosition();
-        const fwd = playerRig.getForwardDirection();
-        for (const s of enemies.skeletons) {
-          if (s.dead) continue;
-          const to = s.mesh.position.clone().sub(pPos);
-          to.y = 0;
-          const dist = to.length();
-          if (dist <= 3.9 && (dist < 0.2 || to.normalize().dot(new THREE.Vector3(fwd.x, 0, fwd.z).normalize()) > 0.15)) {
-            const isParry = s.state === 'windup';
-            const dmg = isParry ? 52 : 28;
-            enemies.damageSkeleton(s, dmg, isParry);
-            fx.spawnSparkBurst(s.mesh.position.clone().add(new THREE.Vector3(0, 1.3, 0)), isParry ? 0x38bdf8 : 0xfde047, isParry ? 18 : 10);
-            if (isParry) {
-              sound.playShieldBlock(true);
-              hud.showBanner('PARRY!', 0.9);
-            }
-          }
-        }
+      onSessionStart: () => {
+        vrMenu.mesh.visible = false;
       },
     },
     document.getElementById('vr-btn') as HTMLButtonElement | null,
+    document.getElementById('crosshair'),
   );
-  scene.add(playerRig.rig);
+  scene.add(playerRig.group);
+  playerRig.camera.add(binoculars.group);
+  playerRig.group.add(vrMenu.mesh);
+  scene.add(vrMenu.laserLine);
 
-  // Attach viewmodels to camera
-  bow.group.position.set(0.32, -0.22, -0.58);
-  bow.group.rotation.y = 0.08;
-  playerRig.camera.add(bow.group);
+  const bow = new BowSystem({
+    playerRig,
+    soundFX: sound,
+    isMenuPointed: () => vrMenu.isPointed,
+    getWind: () => ({ x: wind.x, y: 0, z: wind.z }),
+    onFire: (origin, velocity, kind) => {
+      if (phase === 'gameover' || weaponMode !== 'bow') return;
+      const fireKind = activeArrow !== 'bomb' && specialCount > 0 ? activeArrow : kind;
+      projectiles.spawnArrow(origin, velocity, fireKind, 'normal');
+      if (fireKind !== 'bomb') {
+        specialCount = Math.max(0, specialCount - 1);
+        if (specialCount === 0) {
+          activeArrow = 'bomb';
+          specialKind = null;
+          bow.setArrowKind('bomb');
+        }
+      }
+    },
+  });
+  if (startArc) bow.togglePracticeArc();
+  scene.add(bow.group);
 
+  // Desktop melee viewmodels
   melee.swordGroup.position.set(0.38, -0.26, -0.58);
   melee.swordGroup.rotation.set(-0.3, 0.2, -0.2);
   melee.shieldGroup.position.set(-0.34, -0.18, -0.52);
   playerRig.camera.add(melee.swordGroup, melee.shieldGroup);
 
-  const spyglass = new Spyglass(playerRig.camera);
-  if (startSpyglass) spyglass.setActive(true);
+  const toggleWeaponMode = (): void => {
+    weaponMode = weaponMode === 'bow' ? 'melee' : 'bow';
+    applyWeaponMode();
+  };
 
   const applyWeaponMode = (): void => {
-    playerRig.setWeaponMode(weaponMode);
-    bow.group.visible = weaponMode === 'bow';
-    melee.setVisible(weaponMode === 'melee');
+    const showBow = weaponMode === 'bow' && !binoculars.isActive;
+    const showMelee = weaponMode === 'melee' && !binoculars.isActive;
+    bow.setEnabled(showBow);
+    melee.setVisible(showMelee);
   };
   applyWeaponMode();
 
@@ -204,13 +207,59 @@ async function main(): Promise<void> {
     }
   };
 
+  const performSlash = (): void => {
+    if (phase === 'gameover' || weaponMode !== 'melee') return;
+    if (!melee.triggerSlash()) return;
+    sound.playSwordSwing();
+    const pPos = playerRig.getWorldPosition();
+    const fwd = playerRig.getForwardDirection();
+    for (const s of enemies.skeletons) {
+      if (s.dead) continue;
+      const to = s.mesh.position.clone().sub(pPos);
+      to.y = 0;
+      const dist = to.length();
+      if (dist <= 4.1 && (dist < 0.2 || to.normalize().dot(new THREE.Vector3(fwd.x, 0, fwd.z).normalize()) > 0.12)) {
+        const isParry = s.state === 'windup';
+        enemies.damageSkeleton(s, isParry ? 52 : 28, isParry);
+        fx.spawnSparkBurst(
+          s.mesh.position.clone().add(new THREE.Vector3(0, 1.3, 0)),
+          isParry ? 0x38bdf8 : 0xfde047,
+          isParry ? 18 : 10,
+        );
+        if (isParry) {
+          sound.playShieldBlock(true);
+          hud.showBanner('PARRY!', 0.9);
+        }
+      }
+    }
+  };
+
+  window.addEventListener('pointerdown', (e) => {
+    if (playerRig.isInVr) return;
+    if (e.button === 0 && weaponMode === 'melee') {
+      sound.unlock();
+      performSlash();
+    } else if (e.button === 2) {
+      if (weaponMode === 'melee') melee.setBlocking(true);
+      else binoculars.toggle();
+    }
+  });
+  window.addEventListener('pointerup', (e) => {
+    if (e.button === 2 && weaponMode === 'melee') melee.setBlocking(false);
+  });
+
   const enemies = new EnemyManager({
     onCannonFire: () => sound.playCannon(),
     onCannonHitPlayer: (dmg) => applyPlayerDamage(dmg),
     onCannonExplode: (pos, isWater) => {
-      fx.spawnExplosion(pos, 0.85, isWater);
-      if (isWater) sound.playSplash();
-      else sound.playExplosion(0.75);
+      const dist = pos.distanceTo(playerRig.getWorldPosition());
+      if (isWater) {
+        fx.spawnSplash(pos);
+        sound.playSplash(dist);
+      } else {
+        fx.spawnExplosion(pos, [], 0.85);
+        sound.playExplosion(dist, 0.75);
+      }
     },
     onSkeletonStrike: (skel) => {
       if (weaponMode === 'melee' && melee.isBlocking()) {
@@ -222,8 +271,8 @@ async function main(): Promise<void> {
     },
     onBoatDestroyed: (pos) => {
       score += 150;
-      fx.spawnExplosion(pos.clone().add(new THREE.Vector3(0, 2, 0)), 1.6, true);
-      sound.playExplosion(1.4);
+      fx.spawnExplosion(pos.clone().add(new THREE.Vector3(0, 2, 0)), [], 1.5);
+      sound.playExplosion(pos.distanceTo(playerRig.getWorldPosition()), 1.3);
     },
     onSkeletonKilled: (pos, isCaptain) => {
       score += isCaptain ? 120 : 50;
@@ -252,11 +301,11 @@ async function main(): Promise<void> {
   });
   scene.add(slotMachine.group);
 
-  const projectiles = new ProjectileManager(enemies, fx, {
+  const projectiles = new ProjectileManager(world, chunkManager, enemies, fx, {
     onExplosion: (pos, radius, isWater) => {
-      fx.spawnExplosion(pos, radius / 6.2, isWater);
-      if (isWater) sound.playSplash();
-      else sound.playExplosion(Math.min(1.8, radius / 6.2));
+      const dist = pos.distanceTo(playerRig.getWorldPosition());
+      if (isWater) sound.playSplash(dist);
+      else sound.playExplosion(dist, Math.min(1.6, radius / 6.2));
     },
     onIntercept: (pos) => {
       score += 40;
@@ -265,9 +314,7 @@ async function main(): Promise<void> {
       hud.showBanner('CANNONBALL INTERCEPTED! +40', 1.2);
     },
     onMineBeep: () => sound.playMineBeep(),
-    onSlotButtonHit: () => {
-      slotMachine.triggerSpin(rng);
-    },
+    onSlotButtonHit: () => slotMachine.triggerSpin(rng),
   });
   scene.add(projectiles.group);
 
@@ -283,9 +330,17 @@ async function main(): Promise<void> {
     hud.showBanner(`WAVE ${num}`, 2.4);
   };
 
-  // In-place restart (never reload page inside Quest WebXR)
-  document.getElementById('restart-btn')?.addEventListener('click', () => {
-    rng = alea(String(Date.now()));
+  const restartGame = (): void => {
+    const newSeed = String(Date.now());
+    rng = alea(newSeed);
+    scene.remove(chunkManager.group);
+    chunkManager.dispose();
+    world = generateCinderIslandWorld(newSeed);
+    chunkManager = new ChunkManager(world, voxelMats.opaque, voxelMats.water, 2);
+    chunkManager.enqueueDirty();
+    scene.add(chunkManager.group);
+    projectiles.setWorld(world, chunkManager);
+
     score = 0;
     playerHp = maxHp;
     specialKind = null;
@@ -298,9 +353,10 @@ async function main(): Promise<void> {
     slotMachine.hide();
     hud.hideGameOver();
     startWave(1);
-  });
+  };
 
-  // Start initial state (supports ?slot=1, ?sword=1, ?spyglass=1 preview flags)
+  document.getElementById('restart-btn')?.addEventListener('click', restartGame);
+
   if (startSlot) {
     phase = 'slot';
     ocean.setWind(wind);
@@ -310,15 +366,13 @@ async function main(): Promise<void> {
   } else {
     startWave(1);
     if (startSword) {
-      // Spawn a close skeleton captain for immediate melee showcase
       const cfg = getWaveConfig(1);
-      const sk = enemies.spawnSkeleton(-Math.PI * 0.5, 3.0, true, cfg);
+      const sk = enemies.spawnSkeleton(-Math.PI * 0.5, 2.7, true, cfg, world);
       sk.state = 'windup';
       sk.stateTimer = 2.0;
     }
   }
 
-  // Register PWA service worker
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     void navigator.serviceWorker.register('./sw.js');
   }
@@ -335,24 +389,31 @@ async function main(): Promise<void> {
     lastTime = now;
     timeSec += dt;
 
-    playerRig.pollXrInputs();
+    playerRig.update(dt);
+    vrMenu.updateRaycast(playerRig.getRightController(), playerRig.isTriggerJustPressed('right'));
+
+    if (playerRig.isInVr && weaponMode === 'melee') {
+      melee.setBlocking(playerRig.isGripPressed('left') || playerRig.isTriggerPressed('left'));
+      if (playerRig.isTriggerJustPressed('right')) performSlash();
+    }
+
     const playerWorldPos = playerRig.getWorldPosition();
 
+    applyWeaponMode();
     ocean.update(timeSec);
     windFlag.update(timeSec);
     bow.update(dt);
-    melee.update(dt);
+    melee.update(dt, playerRig.isInVr);
     slotMachine.update(dt);
     fx.update(dt);
     hud.update(dt);
 
     if (phase === 'wave') {
-      enemies.update(dt, timeSec, wind, playerRig.camera, playerWorldPos, rng);
+      enemies.update(dt, timeSec, wind, world, playerRig.camera, playerWorldPos, rng);
       projectiles.update(dt, timeSec, wind, playerWorldPos, slotMachine);
 
       if (enemies.remainingCount() === 0) {
         phase = 'slot';
-        // Special arrows reset at wave end until slot machine spins again
         specialKind = null;
         specialCount = 0;
         activeArrow = 'bomb';
@@ -364,16 +425,9 @@ async function main(): Promise<void> {
       projectiles.update(dt, timeSec, wind, playerWorldPos, slotMachine);
     }
 
-    // Spyglass secondary render pass + live rangefinder
-    if (spyglass.isActive()) {
-      bow.group.visible = false;
-      melee.setVisible(false);
+    if (binoculars.isActive) {
       const dist = enemies.findNearestTargetDistance(playerWorldPos, playerRig.getForwardDirection());
-      hud.setSpyglassRange(true, spyglass.getZoom(), dist);
-      spyglass.renderToLens(renderer, scene, [bow.group, melee.swordGroup, melee.shieldGroup]);
-    } else {
-      applyWeaponMode();
-      hud.setSpyglassRange(false, spyglass.getZoom(), null);
+      binoculars.renderView(renderer, scene, playerRig.camera, world, [bow.group, melee.swordGroup, melee.shieldGroup], dist);
     }
 
     hud.setStats({
@@ -387,6 +441,15 @@ async function main(): Promise<void> {
       specialCount,
       specialKind,
       windSpeed: wind.speed,
+    });
+    vrMenu.setState({
+      wave: waveNumber,
+      hp: playerHp,
+      enemies: enemies.remainingCount(),
+      weapon: weaponMode,
+      binocularsOn: binoculars.isActive,
+      practiceArcOn: bow.practiceArcEnabled,
+      fpsOn: debugPanel.enabled,
     });
 
     renderer.render(scene, playerRig.camera);

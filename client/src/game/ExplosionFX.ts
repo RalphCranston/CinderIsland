@@ -1,212 +1,321 @@
 import * as THREE from 'three';
+import { BlockId, GRAVITY, type RemovedVoxel, type Vec3 } from '@cinder/shared';
 
-interface Particle {
+const MAX_DEBRIS = 180;
+const MAX_SMOKE = 130;
+
+interface DebrisItem {
+  active: boolean;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
-  life: number;
-  maxLife: number;
-  size: number;
-  gravity: number;
-  color: THREE.Color;
+  rot: THREE.Euler;
+  rotVel: THREE.Vector3;
+  age: number;
+  maxAge: number;
+  floorY: number;
 }
 
-interface Flash {
-  mesh: THREE.Mesh;
-  life: number;
-  maxLife: number;
+interface SmokeItem {
+  active: boolean;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  scale: number;
   maxScale: number;
+  age: number;
+  maxAge: number;
 }
 
-interface Tracer {
+interface FlashItem {
+  mesh: THREE.Mesh;
+  age: number;
+  maxAge: number;
+}
+
+interface TracerItem {
   line: THREE.Line;
-  life: number;
-  maxLife: number;
+  age: number;
+  maxAge: number;
 }
 
+const BLOCK_TINTS: Partial<Record<BlockId, number>> = {
+  [BlockId.GRASS]: 0x62a03c,
+  [BlockId.DIRT]: 0x7c5436,
+  [BlockId.STONE]: 0x7d7a76,
+  [BlockId.ROCK_ORANGE]: 0xc07648,
+  [BlockId.ROCK_TAN]: 0xb2926e,
+  [BlockId.ROCK_RED]: 0xa4563e,
+  [BlockId.SAND]: 0xd6c696,
+  [BlockId.GRAVEL]: 0x827e78,
+  [BlockId.LOG_OAK]: 0x6a4a2c,
+  [BlockId.LEAVES_OAK]: 0x3b762a,
+  [BlockId.LOG_SPRUCE]: 0x4a3220,
+  [BlockId.LEAVES_SPRUCE]: 0x2c5c3a,
+  [BlockId.COBBLE]: 0x7e7c78,
+  [BlockId.PLANK]: 0xa87e4c,
+  [BlockId.CHARRED]: 0x282222,
+};
+
+/**
+ * Bombers' Canyon voxel explosion VFX (flying block cubes, rising smoke puffs,
+ * flashes, water splashes, arrow trails) + Cinder Island sparks and laser tracers.
+ */
 export class ExplosionFX {
   readonly group = new THREE.Group();
-  private readonly maxParticles = 280;
-  private readonly particles: Particle[] = [];
-  private readonly mesh: THREE.InstancedMesh;
+  private readonly debrisMesh: THREE.InstancedMesh;
+  private readonly smokeMesh: THREE.InstancedMesh;
+  private readonly debrisPool: DebrisItem[] = [];
+  private readonly smokePool: SmokeItem[] = [];
+  private readonly flashes: FlashItem[] = [];
+  private readonly tracers: TracerItem[] = [];
+  private readonly flashGeo = new THREE.SphereGeometry(1, 10, 8);
   private readonly dummy = new THREE.Object3D();
-  private readonly flashes: Flash[] = [];
-  private readonly tracers: Tracer[] = [];
-  private readonly flashGeo = new THREE.SphereGeometry(1, 12, 10);
+  private readonly tmpColor = new THREE.Color();
+  private debrisCursor = 0;
+  private smokeCursor = 0;
 
   constructor() {
     this.group.name = 'ExplosionFX';
-    const geo = new THREE.BoxGeometry(0.45, 0.45, 0.45);
-    const mat = new THREE.MeshBasicMaterial({ vertexColors: false });
-    this.mesh = new THREE.InstancedMesh(geo, mat, this.maxParticles);
-    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.mesh.frustumCulled = false;
+    const debrisGeo = new THREE.BoxGeometry(0.4, 0.4, 0.4);
+    this.debrisMesh = new THREE.InstancedMesh(debrisGeo, new THREE.MeshBasicMaterial({ color: 0xffffff }), MAX_DEBRIS);
+    this.debrisMesh.frustumCulled = false;
 
-    const zero = new THREE.Matrix4().makeScale(0, 0, 0);
-    for (let i = 0; i < this.maxParticles; i++) {
-      this.mesh.setMatrixAt(i, zero);
-      this.mesh.setColorAt(i, new THREE.Color(0xffffff));
+    const smokeGeo = new THREE.BoxGeometry(0.9, 0.9, 0.9);
+    this.smokeMesh = new THREE.InstancedMesh(
+      smokeGeo,
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.72 }),
+      MAX_SMOKE,
+    );
+    this.smokeMesh.frustumCulled = false;
+
+    for (let i = 0; i < MAX_DEBRIS; i++) {
+      this.debrisPool.push({
+        active: false,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        rot: new THREE.Euler(),
+        rotVel: new THREE.Vector3(),
+        age: 0,
+        maxAge: 2.0,
+        floorY: 2,
+      });
+      this.dummy.scale.set(0, 0, 0);
+      this.dummy.updateMatrix();
+      this.debrisMesh.setMatrixAt(i, this.dummy.matrix);
+      this.debrisMesh.setColorAt(i, this.tmpColor.setHex(0xffffff));
     }
-    this.mesh.instanceMatrix.needsUpdate = true;
-    this.group.add(this.mesh);
+    for (let i = 0; i < MAX_SMOKE; i++) {
+      this.smokePool.push({
+        active: false,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        scale: 0,
+        maxScale: 1,
+        age: 0,
+        maxAge: 3.0,
+      });
+      this.dummy.scale.set(0, 0, 0);
+      this.dummy.updateMatrix();
+      this.smokeMesh.setMatrixAt(i, this.dummy.matrix);
+      this.smokeMesh.setColorAt(i, this.tmpColor.setHex(0x606060));
+    }
+    this.group.add(this.debrisMesh, this.smokeMesh);
   }
 
-  private spawnParticle(
-    origin: THREE.Vector3,
-    vel: THREE.Vector3,
-    size: number,
-    maxLife: number,
-    gravity: number,
-    colorHex: number,
-  ): void {
-    if (this.particles.length >= this.maxParticles) {
-      this.particles.shift();
-    }
-    this.particles.push({
-      pos: origin.clone(),
-      vel,
-      life: maxLife,
-      maxLife,
-      size,
-      gravity,
-      color: new THREE.Color(colorHex),
-    });
-  }
-
-  spawnExplosion(pos: THREE.Vector3, scale = 1, isWater = false): void {
-    const count = Math.round(18 + scale * 16);
-    for (let i = 0; i < count; i++) {
-      const theta = Math.random() * Math.PI * 2;
-      const spd = (3 + Math.random() * 14) * scale;
-      const up = (5 + Math.random() * 14) * scale;
-      const vel = new THREE.Vector3(Math.cos(theta) * spd, up, Math.sin(theta) * spd);
-      let col = 0xff7a1a;
-      let grav = 16;
-      if (isWater) {
-        col = i % 3 === 0 ? 0xe0f2fe : 0x38bdf8;
-        grav = 18;
-      } else if (i % 4 === 0) {
-        col = 0xfef08a;
-        grav = 6;
-      } else if (i % 3 === 0) {
-        col = 0x44403c;
-        grav = -1.5; // smoke drifts up
-      }
-      this.spawnParticle(
-        pos,
-        vel,
-        (0.45 + Math.random() * 0.75) * scale,
-        0.55 + Math.random() * 0.75,
-        grav,
-        col,
-      );
-    }
-
-    const mat = new THREE.MeshBasicMaterial({
-      color: isWater ? 0xbae6fd : 0xffb74d,
-      transparent: true,
-      opacity: 0.9,
-      depthWrite: false,
-    });
-    const flash = new THREE.Mesh(this.flashGeo, mat);
-    flash.position.copy(pos);
+  spawnExplosion(impact: Vec3, removed: readonly RemovedVoxel[], scale = 1): void {
+    const flash = new THREE.Mesh(
+      this.flashGeo,
+      new THREE.MeshBasicMaterial({ color: 0xffb833, transparent: true, opacity: 0.9 }),
+    );
+    flash.position.set(impact.x, impact.y, impact.z);
+    flash.scale.setScalar(1.1 * scale);
     this.group.add(flash);
-    this.flashes.push({
-      mesh: flash,
-      life: 0.28,
-      maxLife: 0.28,
-      maxScale: 3.4 * scale,
-    });
+    this.flashes.push({ mesh: flash, age: 0, maxAge: 0.34 });
+
+    const step = Math.max(1, Math.floor(removed.length / 50));
+    let spawned = 0;
+    for (let i = 0; i < removed.length && spawned < 50; i += step) {
+      const rv = removed[i];
+      this.spawnDebrisCube(rv.x + 0.5, rv.y + 0.5, rv.z + 0.5, impact, BLOCK_TINTS[rv.block] ?? 0x908070);
+      spawned++;
+    }
+    // Guarantee visible block burst even on water/boat hits
+    while (spawned < 16) {
+      this.spawnDebrisCube(impact.x, impact.y, impact.z, impact, spawned % 2 === 0 ? 0xff7a1a : 0x6a4a2c);
+      spawned++;
+    }
+    if (this.debrisMesh.instanceColor) this.debrisMesh.instanceColor.needsUpdate = true;
+
+    for (let i = 0; i < 24; i++) {
+      const idx = this.smokeCursor;
+      this.smokeCursor = (this.smokeCursor + 1) % MAX_SMOKE;
+      const s = this.smokePool[idx];
+      s.active = true;
+      s.pos.set(impact.x + (Math.random() - 0.5) * 4.5, impact.y + Math.random() * 1.5, impact.z + (Math.random() - 0.5) * 4.5);
+      s.vel.set((Math.random() - 0.5) * 1.8, 3.2 + Math.random() * 4.0, (Math.random() - 0.5) * 1.8);
+      s.scale = 0.9 * scale;
+      s.maxScale = (2.6 + Math.random() * 2.0) * scale;
+      s.age = 0;
+      s.maxAge = 2.6 + Math.random() * 1.2;
+      this.smokeMesh.setColorAt(idx, this.tmpColor.setHex(i < 5 ? 0x6b3f23 : 0x3b3d42));
+    }
+    if (this.smokeMesh.instanceColor) this.smokeMesh.instanceColor.needsUpdate = true;
+  }
+
+  private spawnDebrisCube(x: number, y: number, z: number, impact: Vec3, tint: number): void {
+    const idx = this.debrisCursor;
+    this.debrisCursor = (this.debrisCursor + 1) % MAX_DEBRIS;
+    const item = this.debrisPool[idx];
+    item.active = true;
+    item.pos.set(x, y, z);
+    const ox = x - impact.x;
+    const oz = z - impact.z;
+    const len = Math.hypot(ox, oz) || 1;
+    const spd = 4 + Math.random() * 10;
+    item.vel.set((ox / len) * spd + (Math.random() - 0.5) * 4, 6 + Math.random() * 10, (oz / len) * spd + (Math.random() - 0.5) * 4);
+    item.rot.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+    item.rotVel.set((Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9);
+    item.age = 0;
+    item.maxAge = 1.5 + Math.random() * 0.8;
+    item.floorY = Math.max(4, impact.y - 6);
+    this.debrisMesh.setColorAt(idx, this.tmpColor.setHex(tint));
+  }
+
+  spawnSplash(impact: Vec3): void {
+    for (let i = 0; i < 16; i++) {
+      const idx = this.smokeCursor;
+      this.smokeCursor = (this.smokeCursor + 1) % MAX_SMOKE;
+      const s = this.smokePool[idx];
+      s.active = true;
+      s.pos.set(impact.x + (Math.random() - 0.5) * 1.8, impact.y + 0.3, impact.z + (Math.random() - 0.5) * 1.8);
+      s.vel.set((Math.random() - 0.5) * 3.8, 3.8 + Math.random() * 4.5, (Math.random() - 0.5) * 3.8);
+      s.scale = 0.5;
+      s.maxScale = 1.6 + Math.random() * 0.8;
+      s.age = 0;
+      s.maxAge = 0.9 + Math.random() * 0.4;
+      this.smokeMesh.setColorAt(idx, this.tmpColor.setHex(0xcbe8f8));
+    }
+    if (this.smokeMesh.instanceColor) this.smokeMesh.instanceColor.needsUpdate = true;
+  }
+
+  spawnTrailPuff(pos: Vec3): void {
+    const idx = this.smokeCursor;
+    this.smokeCursor = (this.smokeCursor + 1) % MAX_SMOKE;
+    const s = this.smokePool[idx];
+    s.active = true;
+    s.pos.set(pos.x, pos.y, pos.z);
+    s.vel.set((Math.random() - 0.5) * 0.4, 0.7, (Math.random() - 0.5) * 0.4);
+    s.scale = 0.3;
+    s.maxScale = 0.9;
+    s.age = 0;
+    s.maxAge = 0.65;
+    this.smokeMesh.setColorAt(idx, this.tmpColor.setHex(0xd8d2c8));
+    if (this.smokeMesh.instanceColor) this.smokeMesh.instanceColor.needsUpdate = true;
   }
 
   spawnSparkBurst(pos: THREE.Vector3, colorHex = 0xfde047, count = 12): void {
     for (let i = 0; i < count; i++) {
-      const theta = Math.random() * Math.PI * 2;
-      const phi = (Math.random() - 0.3) * Math.PI;
-      const spd = 4 + Math.random() * 9;
-      this.spawnParticle(
-        pos,
-        new THREE.Vector3(Math.cos(theta) * Math.cos(phi) * spd, Math.sin(phi) * spd + 3, Math.sin(theta) * Math.cos(phi) * spd),
-        0.22,
-        0.35 + Math.random() * 0.2,
-        12,
-        colorHex,
-      );
+      this.spawnDebrisCube(pos.x, pos.y, pos.z, { x: pos.x + (Math.random() - 0.5), y: pos.y, z: pos.z + (Math.random() - 0.5) }, colorHex);
     }
+    if (this.debrisMesh.instanceColor) this.debrisMesh.instanceColor.needsUpdate = true;
   }
 
   spawnLaserTracer(from: THREE.Vector3, to: THREE.Vector3): void {
     const geo = new THREE.BufferGeometry().setFromPoints([from.clone(), to.clone()]);
-    const mat = new THREE.LineBasicMaterial({
-      color: 0x38bdf8,
-      transparent: true,
-      opacity: 0.95,
-    });
+    const mat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.95 });
     const line = new THREE.Line(geo, mat);
     this.group.add(line);
-    this.tracers.push({ line, life: 0.32, maxLife: 0.32 });
+    this.tracers.push({ line, age: 0, maxAge: 0.32 });
   }
 
   update(dt: number): void {
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const p = this.particles[i];
-      p.life -= dt;
-      if (p.life <= 0) {
-        this.particles.splice(i, 1);
-        continue;
-      }
-      p.vel.y -= p.gravity * dt;
-      p.pos.addScaledVector(p.vel, dt);
-    }
-
-    const zero = new THREE.Matrix4().makeScale(0, 0, 0);
-    for (let i = 0; i < this.maxParticles; i++) {
-      if (i < this.particles.length) {
-        const p = this.particles[i];
-        const s = p.size * (p.life / p.maxLife);
-        this.dummy.position.copy(p.pos);
-        this.dummy.scale.set(s, s, s);
-        this.dummy.rotation.set(p.life * 3, p.life * 2, 0);
-        this.dummy.updateMatrix();
-        this.mesh.setMatrixAt(i, this.dummy.matrix);
-        this.mesh.setColorAt(i, p.color);
-      } else {
-        this.mesh.setMatrixAt(i, zero);
-      }
-    }
-    this.mesh.instanceMatrix.needsUpdate = true;
-    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
-
     for (let i = this.flashes.length - 1; i >= 0; i--) {
       const f = this.flashes[i];
-      f.life -= dt;
-      if (f.life <= 0) {
+      f.age += dt;
+      const t = f.age / f.maxAge;
+      if (t >= 1) {
         this.group.remove(f.mesh);
         (f.mesh.material as THREE.Material).dispose();
         this.flashes.splice(i, 1);
-        continue;
+      } else {
+        f.mesh.scale.setScalar(1.4 + t * 6.5);
+        (f.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.9;
       }
-      const t = 1 - f.life / f.maxLife;
-      const s = 0.4 + t * f.maxScale;
-      f.mesh.scale.set(s, s, s);
-      (f.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.85;
     }
 
     for (let i = this.tracers.length - 1; i >= 0; i--) {
       const tr = this.tracers[i];
-      tr.life -= dt;
-      if (tr.life <= 0) {
+      tr.age += dt;
+      if (tr.age >= tr.maxAge) {
         this.group.remove(tr.line);
         tr.line.geometry.dispose();
         (tr.line.material as THREE.Material).dispose();
         this.tracers.splice(i, 1);
+      } else {
+        (tr.line.material as THREE.LineBasicMaterial).opacity = 1 - tr.age / tr.maxAge;
+      }
+    }
+
+    let debrisDirty = false;
+    for (let i = 0; i < MAX_DEBRIS; i++) {
+      const d = this.debrisPool[i];
+      if (!d.active) continue;
+      debrisDirty = true;
+      d.age += dt;
+      if (d.age >= d.maxAge) {
+        d.active = false;
+        this.dummy.scale.set(0, 0, 0);
+        this.dummy.updateMatrix();
+        this.debrisMesh.setMatrixAt(i, this.dummy.matrix);
         continue;
       }
-      (tr.line.material as THREE.LineBasicMaterial).opacity = tr.life / tr.maxLife;
+      d.vel.y -= GRAVITY * dt;
+      d.pos.addScaledVector(d.vel, dt);
+      if (d.pos.y < d.floorY) {
+        d.pos.y = d.floorY;
+        d.vel.y = Math.abs(d.vel.y) * 0.35;
+        d.vel.x *= 0.7;
+        d.vel.z *= 0.7;
+      }
+      d.rot.x += d.rotVel.x * dt;
+      d.rot.y += d.rotVel.y * dt;
+      d.rot.z += d.rotVel.z * dt;
+      this.dummy.position.copy(d.pos);
+      this.dummy.rotation.copy(d.rot);
+      this.dummy.scale.setScalar(Math.max(0.01, 1 - Math.pow(d.age / d.maxAge, 2)));
+      this.dummy.updateMatrix();
+      this.debrisMesh.setMatrixAt(i, this.dummy.matrix);
     }
+    if (debrisDirty) this.debrisMesh.instanceMatrix.needsUpdate = true;
+
+    let smokeDirty = false;
+    for (let i = 0; i < MAX_SMOKE; i++) {
+      const s = this.smokePool[i];
+      if (!s.active) continue;
+      smokeDirty = true;
+      s.age += dt;
+      const t = s.age / s.maxAge;
+      if (t >= 1) {
+        s.active = false;
+        this.dummy.scale.set(0, 0, 0);
+        this.dummy.updateMatrix();
+        this.smokeMesh.setMatrixAt(i, this.dummy.matrix);
+        continue;
+      }
+      s.pos.addScaledVector(s.vel, dt);
+      s.vel.y *= 0.985;
+      const sc = t < 0.75 ? THREE.MathUtils.lerp(s.scale, s.maxScale, t / 0.75) : THREE.MathUtils.lerp(s.maxScale, 0.01, (t - 0.75) / 0.25);
+      this.dummy.position.copy(s.pos);
+      this.dummy.rotation.set(0, 0, 0);
+      this.dummy.scale.setScalar(sc);
+      this.dummy.updateMatrix();
+      this.smokeMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    if (smokeDirty) this.smokeMesh.instanceMatrix.needsUpdate = true;
   }
 
   clear(): void {
-    this.particles.length = 0;
+    for (const d of this.debrisPool) d.active = false;
+    for (const s of this.smokePool) s.active = false;
     for (const f of this.flashes) {
       this.group.remove(f.mesh);
       (f.mesh.material as THREE.Material).dispose();

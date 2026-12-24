@@ -17,6 +17,9 @@ export default defineConfig({
     port: useHttp ? 5174 : 5173,
     strictPort: true,
   },
+  worker: {
+    format: 'es',
+  },
   build: {
     target: 'es2022',
     outDir: 'dist',
