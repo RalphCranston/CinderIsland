@@ -1,0 +1,31 @@
+{
+  "name": "cinder-island",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "shared",
+    "client"
+  ],
+  "scripts": {
+    "dev": "npm --workspace=client run dev",
+    "dev:http": "npm --workspace=client run dev:http",
+    "build": "npm --workspace=shared run build && npm --workspace=client run build",
+    "build:pages": "npm --workspace=shared run build && npm --workspace=client run build:pages",
+    "test": "vitest run",
+    "typecheck": "tsc -b"
+  },
+  "dependencies": {
+    "alea": "^1.0.1",
+    "simplex-noise": "^4.0.3",
+    "three": "^0.172.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.172.0",
+    "@vitejs/plugin-basic-ssl": "^1.2.0",
+    "concurrently": "^9.1.2",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0",
+    "vitest": "^3.0.5"
+  }
+}

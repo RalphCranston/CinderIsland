@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+    <title>Cinder Island</title>
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <meta name="theme-color" content="#d97736" />
+    <style>
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #0b1622;
+        font-family: system-ui, -apple-system, sans-serif;
+        color: #f8fafc;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      #app {
+        position: fixed;
+        inset: 0;
+      }
+      canvas {
+        display: block;
+      }
+      #hud {
+        position: fixed;
+        top: 14px;
+        left: 14px;
+        pointer-events: none;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        z-index: 10;
+        text-shadow: 0 2px 6px rgba(0, 0, 0, 0.85);
+      }
+      .hud-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        background: rgba(12, 18, 28, 0.58);
+        border: 1px solid rgba(251, 191, 36, 0.28);
+        border-radius: 10px;
+        padding: 6px 12px;
+        backdrop-filter: blur(4px);
+      }
+      .hp-bar {
+        width: 150px;
+        height: 10px;
+        border-radius: 99px;
+        background: rgba(255, 255, 255, 0.16);
+        overflow: hidden;
+      }
+      .hp-fill {
+        height: 100%;
+        width: 100%;
+        background: linear-gradient(90deg, #ef4444, #f59e0b, #22c55e);
+        transition: width 0.15s ease;
+      }
+      #vr-btn {
+        position: fixed;
+        bottom: 18px;
+        right: 18px;
+        padding: 12px 22px;
+        border-radius: 12px;
+        border: 1px solid rgba(251, 191, 36, 0.7);
+        background: linear-gradient(135deg, #c2410c, #ea580c);
+        color: #fff;
+        font-weight: 700;
+        font-size: 15px;
+        letter-spacing: 0.04em;
+        cursor: pointer;
+        z-index: 20;
+        display: none;
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+      }
+      #vr-btn:hover {
+        filter: brightness(1.1);
+      }
+      #crosshair {
+        position: fixed;
+        top: 50%;
+        left: 50%;
+        width: 12px;
+        height: 12px;
+        transform: translate(-50%, -50%);
+        pointer-events: none;
+        z-index: 9;
+      }
+      #crosshair::before, #crosshair::after {
+        content: '';
+        position: absolute;
+        background: rgba(255, 245, 210, 0.9);
+        box-shadow: 0 0 4px rgba(0, 0, 0, 0.9);
+      }
+      #crosshair::before {
+        top: 5px; left: 0; width: 12px; height: 2px;
+      }
+      #crosshair::after {
+        left: 5px; top: 0; width: 2px; height: 12px;
+      }
+      #controls-hint {
+        position: fixed;
+        bottom: 14px;
+        left: 14px;
+        font-size: 12px;
+        line-height: 1.45;
+        color: rgba(241, 245, 249, 0.85);
+        background: rgba(12, 18, 28, 0.52);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 10px;
+        padding: 7px 11px;
+        pointer-events: none;
+        z-index: 10;
+      }
+      #banner {
+        position: fixed;
+        top: 18%;
+        left: 50%;
+        transform: translateX(-50%);
+        font-size: 28px;
+        font-weight: 800;
+        letter-spacing: 0.06em;
+        color: #fde68a;
+        text-shadow: 0 3px 16px rgba(0, 0, 0, 0.9);
+        pointer-events: none;
+        opacity: 0;
+        transition: opacity 0.25s ease;
+        z-index: 15;
+        text-align: center;
+      }
+      #debug {
+        position: fixed;
+        top: 14px;
+        right: 14px;
+        font-family: ui-monospace, SFMono-Regular, monospace;
+        font-size: 11px;
+        line-height: 1.35;
+        background: rgba(0, 0, 0, 0.72);
+        color: #86efac;
+        padding: 8px 10px;
+        border-radius: 8px;
+        pointer-events: none;
+        display: none;
+        z-index: 30;
+        white-space: pre;
+      }
+      #gameover {
+        position: fixed;
+        inset: 0;
+        background: rgba(6, 10, 18, 0.78);
+        display: none;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 16px;
+        z-index: 40;
+      }
+      #gameover h1 {
+        margin: 0;
+        font-size: 42px;
+        color: #f87171;
+        text-shadow: 0 4px 18px rgba(0, 0, 0, 0.9);
+      }
+      #restart-btn {
+        padding: 12px 28px;
+        font-size: 16px;
+        font-weight: 700;
+        border-radius: 10px;
+        border: 1px solid #fbbf24;
+        background: #ea580c;
+        color: #fff;
+        cursor: pointer;
+      }
+      #damage-flash {
+        position: fixed;
+        inset: 0;
+        background: radial-gradient(circle, transparent 45%, rgba(220, 38, 38, 0.6) 100%);
+        pointer-events: none;
+        opacity: 0;
+        transition: opacity 0.12s ease;
+        z-index: 12;
+      }
+      #spyglass-range {
+        position: fixed;
+        bottom: 62px;
+        left: 50%;
+        transform: translateX(-50%);
+        font-family: ui-monospace, SFMono-Regular, monospace;
+        font-size: 14px;
+        font-weight: 700;
+        color: #fde68a;
+        background: rgba(12, 18, 28, 0.72);
+        border: 1px solid rgba(251, 191, 36, 0.5);
+        padding: 4px 12px;
+        border-radius: 99px;
+        pointer-events: none;
+        display: none;
+        z-index: 14;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="crosshair"></div>
+    <div id="damage-flash"></div>
+    <div id="hud">
+      <div class="hud-row">
+        <strong id="hud-wave">Wave 1</strong>
+        <span id="hud-enemies">Enemies: 0</span>
+        <span id="hud-score">Score: 0</span>
+      </div>
+      <div class="hud-row">
+        <span>HP</span>
+        <div class="hp-bar"><div class="hp-fill" id="hud-hp-fill"></div></div>
+        <span id="hud-hp-text">100/100</span>
+      </div>
+      <div class="hud-row">
+        <span id="hud-weapon">Bow</span>
+        <span>|</span>
+        <span id="hud-arrow">Bomb (∞)</span>
+        <span>|</span>
+        <span id="hud-wind">Wind: 0 m/s</span>
+      </div>
+    </div>
+    <div id="banner"></div>
+    <div id="spyglass-range"></div>
+    <div id="controls-hint">
+      Drag: Look · LMB: Draw/Fire or Slash · RMB: Block / Spyglass · Tab/Q: Bow/Sword · E: Arrow · S: Spyglass · Z: Zoom
+    </div>
+    <div id="debug"></div>
+    <button id="vr-btn" type="button">Enter VR</button>
+    <div id="gameover">
+      <h1>Island Overrun</h1>
+      <div id="gameover-stats"></div>
+      <button id="restart-btn" type="button">Play Again</button>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

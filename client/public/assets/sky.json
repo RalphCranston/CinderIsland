@@ -1,0 +1,18 @@
+{
+  "source": "blender",
+  "skyType": "MULTIPLE_SCATTERING",
+  "resolution": [
+    2048,
+    1024
+  ],
+  "horizonColor": [
+    0.8186,
+    0.8597,
+    0.8635
+  ],
+  "sunDir": [
+    -0.39950093555113786,
+    0.7990018711022757,
+    -0.4494385524950301
+  ]
+}

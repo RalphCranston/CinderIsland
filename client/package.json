@@ -1,0 +1,13 @@
+{
+  "name": "@cinder/client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:http": "BC_HTTP=1 vite",
+    "build": "tsc -b && vite build",
+    "build:pages": "tsc -b && vite build --outDir ../docs --emptyOutDir && touch ../docs/.nojekyll",
+    "preview": "vite preview"
+  }
+}
